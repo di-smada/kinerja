@@ -66,7 +66,7 @@
         id="appFrame"
         src="https://script.google.com/macros/s/AKfycbxKL95vL2YDmTk9AOtKPwIHgxFBwov9mfg3Cye6suEAslOx3T_uEP4jffLdMm1nd-0k/exec"
         allowfullscreen="true"
-        allow="camera">
+        allow="camera; geolocation; microphone">
         Browser Anda tidak mendukung iframe.
     </iframe>
 
@@ -138,11 +138,95 @@
             deferredPrompt = null;
         });
 
+        // === JEMBATAN LOKASI UNTUK IFRAME ===
+        // Apps Script membungkus konten Anda dalam iframe miliknya sendiri,
+        // yang kadang tetap memblokir navigator.geolocation walau iframe kita
+        // sudah diberi izin. Solusinya: ambil lokasi di halaman TOP-LEVEL ini
+        // (yang izinnya pasti berjalan normal), lalu kirim ke iframe lewat postMessage.
+        //
+        // Di sisi Apps Script (file HTML absensi Anda), ganti pemanggilan
+        // navigator.geolocation.getCurrentPosition(...) dengan meminta lokasi
+        // ke parent, contoh:
+        //
+        //   function requestLocationFromParent() {
+        //     return new Promise((resolve, reject) => {
+        //       function handler(event) {
+        //         if (event.data && event.data.type === 'LOCATION_RESULT') {
+        //           window.removeEventListener('message', handler);
+        //           resolve(event.data);
+        //         } else if (event.data && event.data.type === 'LOCATION_ERROR') {
+        //           window.removeEventListener('message', handler);
+        //           reject(new Error(event.data.message));
+        //         }
+        //       }
+        //       window.addEventListener('message', handler);
+        //       window.parent.postMessage('REQUEST_LOCATION', '*');
+        //       setTimeout(() => {
+        //         window.removeEventListener('message', handler);
+        //         reject(new Error('Timeout menunggu lokasi'));
+        //       }, 15000);
+        //     });
+        //   }
+        //
+        // Lalu panggil: const loc = await requestLocationFromParent();
+        // loc.lat, loc.lng, loc.accuracy siap dipakai untuk absensi.
+
+        window.addEventListener('message', (event) => {
+            if (event.data !== 'REQUEST_LOCATION') return;
+
+            if (!navigator.geolocation) {
+                appFrame.contentWindow.postMessage(
+                    { type: 'LOCATION_ERROR', message: 'Geolocation tidak didukung perangkat ini' }, '*'
+                );
+                return;
+            }
+
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    appFrame.contentWindow.postMessage({
+                        type: 'LOCATION_RESULT',
+                        lat: pos.coords.latitude,
+                        lng: pos.coords.longitude,
+                        accuracy: pos.coords.accuracy
+                    }, '*');
+                },
+                (err) => {
+                    appFrame.contentWindow.postMessage(
+                        { type: 'LOCATION_ERROR', message: err.message }, '*'
+                    );
+                },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+            );
+        });
+
+        // === SERVICE WORKER + AUTO UPDATE (agar user tidak perlu uninstall) ===
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('sw-v2.js')
-                    .then(registration => console.log('Service Worker v2 terdaftar:', registration.scope))
+                    .then((registration) => {
+                        console.log('Service Worker v2 terdaftar:', registration.scope);
+
+                        // Saat ada worker baru yang selesai di-install, minta dia
+                        // langsung aktif (tidak menunggu semua tab lama ditutup)
+                        registration.addEventListener('updatefound', () => {
+                            const newWorker = registration.installing;
+                            newWorker.addEventListener('statechange', () => {
+                                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                                    newWorker.postMessage({ type: 'SKIP_WAITING' });
+                                }
+                            });
+                        });
+                    })
                     .catch(error => console.error('Pendaftaran Service Worker v2 gagal:', error));
+
+                // Begitu service worker baru mengambil alih, reload sekali
+                // agar pengguna langsung melihat versi terbaru
+                let refreshing = false;
+                navigator.serviceWorker.addEventListener('controllerchange', () => {
+                    if (refreshing) return;
+                    refreshing = true;
+                    window.location.reload();
+                });
             });
         }
     </script>
