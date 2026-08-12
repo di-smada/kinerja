@@ -1,4 +1,7 @@
-const CACHE_NAME = 'DI-SMADA'; 
+// PENTING: setiap kali Anda deploy pembaruan (ubah index.html, CSS, dll),
+// GANTI angka versi di bawah ini (v1 -> v2 -> v3, dst).
+// Ini yang membuat pengguna otomatis mendapat versi terbaru TANPA uninstall.
+const CACHE_NAME = 'DI-SMADA-v1';
 const urlsToCache = [
     '/',
     '/index.html',
@@ -33,6 +36,13 @@ self.addEventListener('activate', (event) => {
         })
     );
     return self.clients.claim();
+});
+
+// Izinkan halaman meminta service worker baru untuk langsung aktif
+self.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'SKIP_WAITING') {
+        self.skipWaiting();
+    }
 });
 
 // Event fetch: strategi caching yang diperbarui
